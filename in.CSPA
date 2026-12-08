@@ -1,0 +1,188 @@
+ # =========================================================
+# 1. 基本设置
+# =========================================================
+units       metal
+dimension   3
+boundary    p p p
+atom_style  full
+variable    T equal 1673.0 
+read_data   3Al.data
+
+# =========================================================
+# 2. 原子分组 & 电荷
+# =========================================================
+group   Ca   type 1
+group   Si   type 2
+group   P    type 3
+group   O    type 4
+group   Al   type 5
+
+set group Ca   charge  +1.2
+set group Si   charge  +2.4
+set group P    charge  +3.0
+set group O    charge  -1.2
+set group Al   charge  +1.8
+
+# =========================================================
+# 3. 相互作用势
+# =========================================================
+pair_style   hybrid/overlay coul/long 10.0 table spline 5000
+
+pair_coeff   * * coul/long
+pair_coeff   1 4 table CaO.table   CaO   10.0
+pair_coeff   2 4 table SiO.table   SiO   10.0
+pair_coeff   3 4 table PO.table    PO    10.0
+pair_coeff   4 4 table OO.table    OO    10.0
+pair_coeff   5 4 table AlO.table   AlO   10.0
+
+# =========================================================
+# 4. 长程库仑
+# =========================================================
+kspace_style pppm 1e-5
+
+# =========================================================
+# 5. 邻居表（放在势函数之后，最规范）
+# =========================================================
+neighbor     3.0 bin
+neigh_modify every 1 delay 0 check yes
+
+# =========================================================
+# 6. 能量最小化
+# =========================================================
+min_style cg
+minimize 1.0e-6 1.0e-8 10000 100000
+
+# =========================================================
+# 7. 计算量 & 输出
+# =========================================================
+compute  myPe all pe
+compute  myKe all ke
+compute  myEntropy all entropy/atom 0.25 8.0 avg yes 5.0 local yes
+compute  totalEntropy all reduce sum c_myEntropy
+
+variable V  equal vol
+variable Et equal etotal
+variable H  equal enthalpy
+
+# =========================================================
+# 8. 积分与热力学输出
+# =========================================================
+timestep 0.001
+thermo   1000
+thermo_style custom step time temp pe etotal press vol density cpu cpuremain epair enthalpy c_totalEntropy
+
+#---------------------------------------------------
+# 高温无序化
+reset_timestep  0
+velocity all create 4273.0 12342532 mom yes rot yes dist gaussian
+fix 1 all nvt temp 4273.0 4273.0 0.1 drag 0.2  # 100倍时间步长
+dump          1 all custom 1000 HT.lammpstrj id type element x y z
+dump_modify   1 element Ca Si P O Al sort id 
+run           100000   
+write_restart   restart_HT.rst                       
+unfix         1
+undump        1
+
+# NVT降温
+reset_timestep  0
+fix 2 all nvt temp 4273.0 3273.0 0.1 drag 0.2  # 100倍时间步长
+dump          2 all custom 1000 NVT_Cool.lammpstrj id type element x y z
+dump_modify   2 element Ca Si P O Al sort id 
+run           100000                           # 2K/ps的冷却速率
+write_restart   restart_NVT_Cool.rst 
+unfix         2
+undump        2
+
+# 淬火模拟
+fix 3 all nvt temp 3273.0 3273.0 0.1 drag 0.2
+dump          3 all custom 1000 NVT_Reax.lammpstrj id type element x y z
+dump_modify   3 element Ca Si P O Al sort id 
+run           100000     
+write_restart   restart_NVT_Reax.rst
+unfix         3  
+undump        3 
+
+# 获得正确的液态原子密度和结构分布
+fix           4 all npt temp 3273.0 1673.0 0.1 iso 0.0 0.0 1.0
+dump          4 all custom 1000 NPT_Cool.lammpstrj id type element x y z
+dump_modify   4 element Ca Si P O Al sort id  
+run           750000                           # 2K/ps的冷却速率
+write_restart   restart_NPT_Cool.rst
+unfix         4  
+undump        4 
+
+# NPT弛豫
+fix           5 all npt temp 1673.0 1673.0 0.1 iso 0.0 0.0 1.0
+dump          5 all custom 1000 NPT.lammpstrj id type element x y z
+dump_modify   5 element Ca Si P O Al sort id  
+run           1000000
+write_restart   restart_NPT.rst
+unfix         5  
+undump        5 
+
+# NVE弛豫
+fix           6 all nve 
+dump          6 all custom 1000 NVE.lammpstrj id type element x y z
+dump_modify   6 element Ca Si P O Al sort id  
+run           500000
+write_restart   restart_NVE.rst
+unfix         6  
+undump        6 
+
+# 输出坐标结构分析
+fix           7 all nve
+# MSD computes
+compute msd_Ca  Ca  msd com yes
+compute msd_Si  Si  msd com yes
+compute msd_P   P   msd com yes
+compute msd_O   O   msd com yes
+compute msd_Al  Al  msd com yes
+
+# 输出 MSD
+fix 9  all ave/time 100 5 1000 c_msd_Ca[*]  file msd_Ca_file.data
+fix 10 all ave/time 100 5 1000 c_msd_Si[*]  file msd_Si_file.data
+fix 11 all ave/time 100 5 1000 c_msd_P[*]   file msd_P_file.data
+fix 12 all ave/time 100 5 1000 c_msd_O[*]   file msd_O_file.data
+fix 13 all ave/time 100 5 1000 c_msd_Al[*]  file msd_Al_file.data
+
+dump          7 all custom 1000 STRUC.lammpstrj id type element x y z
+dump_modify   7 element Ca Si P O Al sort id  
+run           300000
+write_restart   restart_STRUC.rst
+unfix         9
+unfix         10
+unfix         11
+unfix         12
+unfix         13
+unfix         7  
+undump        7 
+
+uncompute msd_Ca
+uncompute msd_Si
+uncompute msd_P
+uncompute msd_O
+uncompute msd_Al
+
+# NVT弛豫
+fix 8 all nvt temp 1673.0 1673.0 0.1 
+
+# 结构输出
+dump          8 all xyz 1000 final.xyz
+dump_modify   8 element Ca Si P O Al
+dump          9 all xyz 10000 final_ID.xyz
+dump          10 all custom 1000 final.lammpstrj id type element x y z
+dump_modify   10 element Ca Si P O Al sort id  
+
+run 300000
+write_restart restart_final.rst
+
+# 收尾
+undump 8
+undump 9
+undump 10
+unfix 8
+
+
+
+
+
